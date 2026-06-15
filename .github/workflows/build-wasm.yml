@@ -1,0 +1,181 @@
+name: Build WASM
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  # ------------------------------------------------------------------
+  # Stubs build – Lua + hand-written MOAI stubs. Always passes.
+  # ------------------------------------------------------------------
+  build-stubs:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache emsdk
+        id: cache-emsdk
+        uses: actions/cache@v4
+        with:
+          path: ~/emsdk
+          key: emsdk-6.0.0
+
+      - name: Install Emscripten
+        if: steps.cache-emsdk.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git ~/emsdk
+          cd ~/emsdk
+          python3 emsdk.py install 6.0.0
+          python3 emsdk.py activate 6.0.0
+
+      - name: Cache Lua 5.1.5 source
+        id: cache-lua
+        uses: actions/cache@v4
+        with:
+          path: ~/lua-5.1.5
+          key: lua-5.1.5
+
+      - name: Download Lua 5.1.5 source
+        if: steps.cache-lua.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL https://www.lua.org/ftp/lua-5.1.5.tar.gz | tar xz -C ~/
+
+      - name: Build WASM (stubs)
+        run: |
+          source ~/emsdk/emsdk_env.sh
+          make -C wasm \
+            EMSDK="$HOME/emsdk" \
+            LUA_SRC="$HOME/lua-5.1.5/src"
+
+      - name: Upload WASM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: crashndash-wasm
+          path: |
+            wasm/index.html
+            wasm/index.js
+            wasm/index.wasm
+            wasm/index.data
+          if-no-files-found: error
+
+  # ------------------------------------------------------------------
+  # Experimental MOAI build – clone moai-dev, patch for modern
+  # Emscripten, attempt the HTML5 cmake build. continue-on-error so
+  # the stubs build is still the required gate.
+  # ------------------------------------------------------------------
+  build-moai:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Resolve moai-dev HEAD SHA so we can key the build cache on it.
+      - name: Get moai-dev HEAD SHA
+        id: moai-sha
+        run: |
+          SHA=$(git ls-remote https://github.com/moai/moai-dev.git HEAD | cut -f1)
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      # Cache the built artefacts (~1 MB) keyed by moai SHA + emsdk version.
+      # On a cache hit we skip straight to the upload step.
+      - name: Cache moai HTML5 build output
+        id: cache-moai
+        uses: actions/cache@v4
+        with:
+          path: ~/moai-html5
+          key: moai-html5-${{ steps.moai-sha.outputs.sha }}-emsdk-6.0.0
+
+      # ----------------------------------------------------------------
+      # Everything below only runs on a cache miss.
+      # ----------------------------------------------------------------
+
+      - name: Install Emscripten
+        if: steps.cache-moai.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git ~/emsdk
+          cd ~/emsdk
+          python3 emsdk.py install 6.0.0
+          python3 emsdk.py activate 6.0.0
+
+      - name: Install cmake and ninja
+        if: steps.cache-moai.outputs.cache-hit != 'true'
+        run: sudo apt-get install -y cmake ninja-build
+
+      - name: Clone moai-dev (shallow + submodules)
+        if: steps.cache-moai.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 \
+            --recurse-submodules --shallow-submodules \
+            https://github.com/moai/moai-dev.git ~/moai-dev
+
+      - name: Patch MOAI cmake for modern Emscripten
+        if: steps.cache-moai.outputs.cache-hit != 'true'
+        run: |
+          MOAI=~/moai-dev
+
+          # 1. Remove -s LINKABLE=1 (removed in Emscripten 2.x)
+          sed -i 's/ -s LINKABLE=1//g' \
+            "$MOAI/cmake/cmake/cmake-modules/platform-html.cmake"
+
+          # 2. Fix EXTRA_EXPORTED_RUNTIME_METHODS → EXPORTED_RUNTIME_METHODS
+          sed -i 's/EXTRA_EXPORTED_RUNTIME_METHODS/EXPORTED_RUNTIME_METHODS/g' \
+            "$MOAI/cmake/cmake/hosts/host-html/CMakeLists.txt"
+
+          # 3. Remove --memory-init-file (deprecated with WASM=1)
+          sed -i 's/--memory-init-file 0 *\\*/\\/g' \
+            "$MOAI/cmake/cmake/hosts/host-html/CMakeLists.txt"
+
+          # 4. SHARED + .bc suffix won't link on modern emcc.
+          #    Change the final link target to a plain STATIC library and
+          #    let the add_custom_target(moaijs ...) pull it in via emcc.
+          sed -i 's/add_library ( moaishared SHARED/add_library ( moaishared STATIC/' \
+            "$MOAI/cmake/cmake/hosts/host-html/CMakeLists.txt"
+          sed -i '/set_target_properties( moaishared PROPERTIES  SUFFIX ".bc" )/d' \
+            "$MOAI/cmake/cmake/hosts/host-html/CMakeLists.txt"
+
+      - name: Configure MOAI HTML5 build
+        if: steps.cache-moai.outputs.cache-hit != 'true'
+        run: |
+          source ~/emsdk/emsdk_env.sh
+          mkdir -p ~/moai-build
+          cmake -S ~/moai-dev/cmake/cmake/hosts/host-html \
+                -B ~/moai-build \
+                -G Ninja \
+                -DEMSCRIPTEN_ROOT_PATH="$EMSCRIPTEN" \
+                -DCMAKE_TOOLCHAIN_FILE="$EMSCRIPTEN/cmake/Modules/Platform/Emscripten.cmake" \
+                -DBUILD_HTML=TRUE \
+                -DMOAI_SDK_HOME=~/moai-dev \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DMOAI_CHIPMUNK=FALSE \
+                -DMOAI_CURL=FALSE \
+                -DMOAI_CRYPTO=FALSE \
+                -DMOAI_MONGOOSE=FALSE \
+                -DMOAI_OGG=FALSE \
+                -DMOAI_SQLITE3=FALSE \
+                -DMOAI_SFMT=FALSE \
+                -DMOAI_VORBIS=FALSE \
+                -DMOAI_WEBP=FALSE \
+                -DMOAI_HTTP_CLIENT=FALSE \
+                -DMOAI_LUAJIT=FALSE
+
+      - name: Build moaijs
+        if: steps.cache-moai.outputs.cache-hit != 'true'
+        run: |
+          source ~/emsdk/emsdk_env.sh
+          cmake --build ~/moai-build --target moaijs -- -j4
+
+      - name: Collect build output
+        if: steps.cache-moai.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/moai-html5
+          cp ~/moai-build/moaijs.js  ~/moai-html5/
+          cp ~/moai-build/moaijs.wasm ~/moai-html5/
+
+      - name: Upload moai HTML5 runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: moai-html5-runtime
+          path: ~/moai-html5/
+          if-no-files-found: warn
