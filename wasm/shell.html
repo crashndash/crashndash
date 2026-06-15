@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Crash n Dash (WASM)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #111;
+      color: #eee;
+      font-family: monospace;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      min-height: 100vh;
+      padding: 16px;
+    }
+    h1 { margin-bottom: 12px; font-size: 1.4em; color: #f90; }
+    #canvas-container {
+      position: relative;
+      border: 2px solid #444;
+      background: #000;
+    }
+    canvas {
+      display: block;
+      image-rendering: pixelated;
+    }
+    #output {
+      margin-top: 12px;
+      width: 100%;
+      max-width: 640px;
+      height: 200px;
+      background: #000;
+      border: 1px solid #444;
+      padding: 8px;
+      overflow-y: auto;
+      font-size: 0.8em;
+      line-height: 1.4;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+    .err  { color: #f55; }
+    .info { color: #5af; }
+    #status { margin-top: 8px; font-size: 0.85em; color: #aaa; }
+    #progress {
+      display: none;
+      width: 100%;
+      max-width: 640px;
+      margin-top: 8px;
+    }
+    #progress progress { width: 100%; }
+  </style>
+</head>
+<body>
+  <h1>Crash n Dash — WASM</h1>
+  <div id="canvas-container">
+    <canvas id="canvas" width="320" height="480"></canvas>
+  </div>
+  <div id="progress">
+    <progress id="progressBar" value="0" max="100"></progress>
+    <span id="progressLabel">Loading…</span>
+  </div>
+  <div id="output"></div>
+  <div id="status">Initialising…</div>
+
+  <script>
+    var Module = {
+      canvas: (function() {
+        return document.getElementById('canvas');
+      })(),
+
+      print: function(text) {
+        appendLog(text, false);
+        console.log(text);
+      },
+
+      printErr: function(text) {
+        appendLog(text, true);
+        console.error(text);
+      },
+
+      setStatus: function(text) {
+        document.getElementById('status').textContent = text;
+        var m = text.match(/(\d+(\.\d+)?)\/(\d+)/);
+        if (m) {
+          var pct = (parseFloat(m[1]) / parseFloat(m[3])) * 100;
+          document.getElementById('progress').style.display = 'block';
+          document.getElementById('progressBar').value = pct;
+          document.getElementById('progressLabel').textContent =
+            Math.round(pct) + '% — ' + text;
+        } else if (!text) {
+          document.getElementById('progress').style.display = 'none';
+          document.getElementById('status').textContent = 'Running';
+        }
+      },
+
+      onRuntimeInitialized: function() {
+        document.getElementById('status').textContent = 'Running';
+      },
+
+      monitorRunDependencies: function(left) {
+        if (left === 0) {
+          document.getElementById('progress').style.display = 'none';
+        }
+      }
+    };
+
+    function appendLog(text, isErr) {
+      var el = document.getElementById('output');
+      var line = document.createElement('div');
+      line.className = isErr ? 'err' : '';
+      line.textContent = text;
+      el.appendChild(line);
+      el.scrollTop = el.scrollHeight;
+    }
+
+    window.onerror = function(msg, src, line) {
+      appendLog('JS error: ' + msg + ' (' + src + ':' + line + ')', true);
+    };
+  </script>
+  {{{ SCRIPT }}}
+</body>
+</html>
