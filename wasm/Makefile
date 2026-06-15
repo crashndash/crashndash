@@ -1,15 +1,19 @@
 # ---------------------------------------------------------------------------
 # Crash n Dash – WASM build
 #
-# Requires Emscripten (emsdk) installed at /home/user/emsdk.
+# Requires Emscripten (emsdk) and Lua 5.1.5 source. Both paths can be
+# overridden on the command line or via environment variables:
+#
+#   make EMSDK=~/emsdk LUA_SRC=~/lua-5.1.5/src
+#
 # Run "make" from this directory to produce index.html / index.wasm / index.data.
 # Serve the output directory with any static HTTP server to play in a browser.
 # ---------------------------------------------------------------------------
 
-EMSDK     := /home/user/emsdk
+EMSDK     ?= $(HOME)/emsdk
 EMCC      := $(EMSDK)/upstream/emscripten/emcc
 
-LUA_SRC   := /tmp/lua-5.1.5/src
+LUA_SRC   ?= $(HOME)/lua-5.1.5/src
 
 # All Lua 5.1.5 core object files (excludes the standalone lua.c / luac.c)
 LUA_SRCS  := \
